@@ -1,0 +1,14 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Upload jobs are owned and served by the authenticated backend only.
+    match /case_upload_jobs/{document=**} {
+      allow read, write: if false;
+    }
+    // Preserve existing access behavior for the other application collections.
+    match /{collection}/{document=**} {
+      allow read: if collection != 'case_upload_jobs';
+      allow write: if collection != 'case_upload_jobs' && request.auth != null;
+    }
+  }
+}

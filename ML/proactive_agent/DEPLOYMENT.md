@@ -50,6 +50,11 @@ Staging files are deleted on completion/cancellation/failure. Its two-day lifecy
 policy removes abandoned objects. No PDF contents or credentials are put into
 task payloads or frontend bundles.
 
+`firestore.rules` denies all browser-client access to `case_upload_jobs`; only the
+Admin SDK in the authenticated backend serves these records. Other collections
+retain their pre-existing access rules. Deploy this rules restriction before
+enabling queued uploads in production.
+
 Deploy using Cloud Build and Artifact Registry, retaining the existing runtime
 configuration, CPU/memory and instance limits:
 
