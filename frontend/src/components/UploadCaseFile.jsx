@@ -23,6 +23,7 @@ export default function UploadCaseFile() {
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
   const [uploadResult, setUploadResult] = useState(null);
+  const [uploadJob, setUploadJob] = useState(null);
   const [error, setError] = useState(null);
   const [step, setStep] = useState("upload"); // upload | search | analyze
 
@@ -47,6 +48,19 @@ export default function UploadCaseFile() {
         try {
           const token = await user.getIdToken();
           setIdToken(token);
+          const base = import.meta.env.VITE_PROACTIVE_AGENT_URL || "https://proactive-agent-1030063559705.asia-south1.run.app";
+          try {
+            const response = await axios.get(`${base}/api/v1/upload-jobs/active`, {
+              headers: { Authorization: `Bearer ${token}` }, timeout: 30000,
+            });
+            if (response.data.job && firebaseAuth.currentUser?.uid === user.uid) {
+              setUploadJob(response.data.job);
+              setUploading(true);
+              setProgress(response.data.job.progress || 0);
+            }
+          } catch (resumeError) {
+            console.error("Could not check active upload", resumeError);
+          }
         } catch (err) {
           console.error("Failed to get ID token:", err);
           setError("Failed to authenticate. Please sign in again.");
@@ -57,6 +71,71 @@ export default function UploadCaseFile() {
     });
     return () => unsubscribe();
   }, []);
+
+  useEffect(() => {
+    if (!uploadJob?.job_id) return;
+    let cancelled = false;
+    let timer;
+    const controller = new AbortController();
+    const poll = async () => {
+      try {
+        const token = await firebaseAuth.currentUser?.getIdToken();
+        if (!token) return;
+        const base = import.meta.env.VITE_PROACTIVE_AGENT_URL || "https://proactive-agent-1030063559705.asia-south1.run.app";
+        const response = await axios.get(`${base}/api/v1/upload-jobs/${uploadJob.job_id}`, {
+          headers: { Authorization: `Bearer ${token}` }, signal: controller.signal, timeout: 30000,
+        });
+        if (cancelled) return;
+        const job = response.data;
+        setProgress(job.progress || 0);
+        setUploadJob(job);
+        if (job.status === "completed") {
+          setUploadResult(job.result);
+          setUploading(false);
+          setUploadJob(null);
+          setError(null);
+          setStep("search");
+          return;
+        }
+        if (["failed", "cancelled"].includes(job.status)) {
+          setError(job.error || "Processing cancelled. You can upload another PDF.");
+          setUploading(false);
+          setUploadJob(null);
+          return;
+        }
+        setError(null);
+      } catch (pollError) {
+        if (cancelled) return;
+        setError("Checking processing status. Your document continues processing; this page can be refreshed safely.");
+      }
+      if (!cancelled) timer = setTimeout(poll, 4000);
+    };
+    poll();
+    return () => { cancelled = true; clearTimeout(timer); controller.abort(); };
+  }, [uploadJob?.job_id]);
+
+  const cancelProcessing = async () => {
+    if (!uploadJob) return;
+    try {
+      const token = await firebaseAuth.currentUser?.getIdToken();
+      const base = import.meta.env.VITE_PROACTIVE_AGENT_URL || "https://proactive-agent-1030063559705.asia-south1.run.app";
+      const response = await axios.post(`${base}/api/v1/upload-jobs/${uploadJob.job_id}/cancel`, {}, {
+        headers: { Authorization: `Bearer ${token}` }, timeout: 30000,
+      });
+      setUploadJob(null);
+      setUploading(false);
+      setProgress(0);
+      if (response.data.status === "completed") {
+        setUploadResult(response.data.result);
+        setStep("search");
+        setError(null);
+      } else {
+        setError("Processing cancelled.");
+      }
+    } catch (cancelError) {
+      setError("Could not cancel processing. Please try again.");
+    }
+  };
 
   const onFileChange = (e) => {
     setError(null);
@@ -73,6 +152,7 @@ export default function UploadCaseFile() {
     e.preventDefault();
     e.stopPropagation();
     setIsDragging(false);
+    if (uploading) return;
     const f = e.dataTransfer?.files?.[0];
     if (f) {
       if (!f.name.toLowerCase().endsWith(".pdf")) {
@@ -109,6 +189,7 @@ export default function UploadCaseFile() {
   };
 
   const uploadFile = async () => {
+    if (uploading) return;
     setError(null);
     setUploadResult(null);
 
@@ -154,13 +235,23 @@ export default function UploadCaseFile() {
       );
 
       if (!resp.data?.success) throw new Error(resp.data?.error || "Case processing failed.");
-      setUploadResult(resp.data || null);
-      setStep("search");
+      if (resp.data.job_id) {
+        setUploadJob(resp.data);
+        setProgress(resp.data.progress || 0);
+      } else {
+        setUploadResult(resp.data || null);
+        setStep("search");
+        setUploading(false);
+      }
     } catch (err) {
       console.error("Upload error:", err);
+      if (err.response?.status === 409 && err.response.data.job_id) {
+        setUploadJob(err.response.data);
+        setProgress(err.response.data.progress || 0);
+        return;
+      }
       if (err.response?.data?.error) setError(err.response.data.error);
       else setError(err.message || "Upload failed. Please try again.");
-    } finally {
       setUploading(false);
     }
   };
@@ -319,6 +410,7 @@ export default function UploadCaseFile() {
           <div className="p-4">
             <button
               onClick={clearAll}
+              disabled={uploading}
               className="w-full flex items-center justify-center gap-2 py-2.5 px-4 text-sm font-medium rounded-lg border border-gray-200 text-gray-600 hover:bg-gray-50 hover:text-gray-800 hover:border-gray-300 transition-all"
             >
               <RefreshCcw size={14} />
@@ -366,7 +458,7 @@ export default function UploadCaseFile() {
                   onDrop={onDrop}
                   onDragOver={onDragOver}
                   onDragLeave={onDragLeave}
-                  onClick={() => fileInputRef.current?.click()}
+                  onClick={() => !uploading && fileInputRef.current?.click()}
                   className={`w-full border-2 border-dashed rounded-xl p-10 text-center cursor-pointer transition-all ${
                     isDragging
                       ? "border-teal-400 bg-teal-50"
@@ -379,11 +471,12 @@ export default function UploadCaseFile() {
                     ref={fileInputRef}
                     type="file"
                     accept="application/pdf"
+                    disabled={uploading}
                     className="hidden"
                     onChange={onFileChange}
                   />
 
-                  {!selectedFile ? (
+                  {!selectedFile && !uploadJob ? (
                     <div className="flex flex-col items-center gap-3">
                       <div className="w-14 h-14 bg-teal-50 rounded-full flex items-center justify-center border-2 border-dashed border-teal-200">
                         <Upload size={24} className="text-teal-400" />
@@ -394,7 +487,7 @@ export default function UploadCaseFile() {
                           <span className="text-teal-600">browse</span>
                         </p>
                         <p className="text-xs text-gray-400 mt-1">
-                          Only PDF files are supported · Max 50 MB
+                          Only PDF files are supported · Max 10 MB
                         </p>
                       </div>
                     </div>
@@ -404,11 +497,11 @@ export default function UploadCaseFile() {
                         <FileText size={22} className="text-teal-600" />
                       </div>
                       <p className="text-sm font-semibold text-gray-800">
-                        {selectedFile.name}
+                        {uploadJob?.doc_name || selectedFile?.name}
                       </p>
                       <p className="text-xs text-gray-400">
-                        {(selectedFile.size / 1024 / 1024).toFixed(2)} MB ·
-                        Click to change
+                        {selectedFile ? `${(selectedFile.size / 1024 / 1024).toFixed(2)} MB` : "Saved upload"}
+                        {uploading ? " · Processing" : " · Click to change"}
                       </p>
                     </div>
                   )}
@@ -418,7 +511,7 @@ export default function UploadCaseFile() {
                 {uploading && (
                   <div className="mt-4">
                     <div className="flex justify-between text-xs text-gray-500 mb-1">
-                      <span>Uploading…</span>
+                      <span>{uploadJob?.stage || (progress === 100 ? "File received. Queuing processing..." : "Uploading PDF...")}</span>
                       <span>{progress}%</span>
                     </div>
                     <div className="w-full bg-gray-100 rounded-full h-2 overflow-hidden">
@@ -427,6 +520,7 @@ export default function UploadCaseFile() {
                         className="h-full bg-teal-500 rounded-full transition-all duration-300"
                       />
                     </div>
+                    {uploadJob && <p className="mt-2 text-xs text-gray-500">Processing continues in the background. You can refresh this page safely.</p>}
                   </div>
                 )}
 
@@ -437,7 +531,8 @@ export default function UploadCaseFile() {
                   </div>
                 )}
 
-                <div className="mt-5 flex justify-end">
+                <div className="mt-5 flex justify-end gap-3">
+                  {uploadJob && <button onClick={cancelProcessing} className="px-4 py-2.5 rounded-lg border border-gray-300 text-sm text-gray-700">Cancel processing</button>}
                   <button
                     onClick={uploadFile}
                     disabled={uploading || !selectedFile}
@@ -450,7 +545,7 @@ export default function UploadCaseFile() {
                     {uploading ? (
                       <>
                         <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                        Uploading…
+                        {uploadJob ? "Processing..." : "Uploading..."}
                       </>
                     ) : (
                       <>
