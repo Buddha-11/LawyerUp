@@ -1,0 +1,10 @@
+*
+!Dockerfile
+!requirements.txt
+!app.py
+!services/
+!services/**
+!.dockerignore
+!.gcloudignore
+**/__pycache__/
+**/*.pyc

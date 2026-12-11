@@ -116,7 +116,18 @@ def scan_public_sources(extracted_terms, days_back=7, max_results=20):
     articles = []
     try:
         logger.info(f"Querying DuckDuckGo: {query} (limit: {timelimit})")
-        results = DDGS().text(query, timelimit=timelimit, max_results=max_results)
+        search = DDGS(timeout=15)
+        results = list(search.text(query, timelimit=timelimit, max_results=max_results))
+        if not results:
+            # Concept phrases are often too specific to appear verbatim in news.
+            # Keep the same date restriction and broaden only to individual terms.
+            for term in extracted_terms[:3]:
+                fallback_query = f"{term} India law"
+                logger.info("Trying broader legal search")
+                results.extend(search.text(fallback_query, timelimit=timelimit,
+                                           max_results=max_results))
+                if len(results) >= max_results:
+                    break
         
         for item in results:
             articles.append({

@@ -111,10 +111,7 @@ def process_case_file_upload(db, pinecone_index, gemini_model, embedding_model,
         # ====================================================================
         logger.info("[STEP 3/7] Saving extracted terms to profile...")
         
-        update_profile_metadata(db, user_id, {
-            'monitored_doc_name': pdf_file.filename,
-            'extracted_search_terms': extracted_terms
-        })
+        # Profile metadata is committed after indexing succeeds below.
         
         logger.info("✓ Profile updated with search terms")
         
@@ -173,6 +170,8 @@ def process_case_file_upload(db, pinecone_index, gemini_model, embedding_model,
         logger.info("[STEP 7/7] Updating upload count...")
         
         update_profile_metadata(db, user_id, {
+            'monitored_doc_name': pdf_file.filename,
+            'extracted_search_terms': extracted_terms,
             'doc_upload_count': upload_count + 1
         })
         
@@ -328,7 +327,7 @@ def run_article_analysis_pipeline(db, gemini_model, embedding_model,
         
         if not briefings:
             logger.warning("No briefings generated")
-            result['success'] = True
+            result['error'] = 'No article summaries could be generated. Please retry.'
             return result
         
         logger.info(f"✓ Generated {len(briefings)} summaries")
@@ -337,6 +336,7 @@ def run_article_analysis_pipeline(db, gemini_model, embedding_model,
         # STEP 2-5: Process Each Briefing
         # ====================================================================
         alerts_created = []
+        failed_articles = 0
         
         for i, briefing in enumerate(briefings):
             logger.info(f"[Processing {i+1}/{len(briefings)}] {briefing['title'][:50]}...")
@@ -422,6 +422,9 @@ def run_article_analysis_pipeline(db, gemini_model, embedding_model,
                     'alert_id': alert_id,
                     'title': briefing['title'],
                     'priority': priority,
+                    'summary': briefing['summary'],
+                    'impact_analysis': impact_analysis,
+                    'article_link': briefing['link'],
                     'related_docs_count': len(pinecone_matches)
                 })
                 
@@ -429,6 +432,7 @@ def run_article_analysis_pipeline(db, gemini_model, embedding_model,
                 
             except Exception as e:
                 logger.error(f"  ✗ Failed to process briefing: {e}")
+                failed_articles += 1
                 continue
         
         # ====================================================================
@@ -436,6 +440,10 @@ def run_article_analysis_pipeline(db, gemini_model, embedding_model,
         # ====================================================================
         result['alerts_created'] = len(alerts_created)
         result['alerts'] = alerts_created
+        result['failed_articles'] = failed_articles
+        if failed_articles == len(briefings):
+            result['error'] = 'Article analysis failed. Please retry shortly.'
+            return result
         result['success'] = True
         
         logger.info(f"=== Pipeline Complete: {len(alerts_created)} alerts created ===")
@@ -561,4 +569,3 @@ def get_pipeline_status(user_id, db):
     except Exception as e:
         logger.error(f"Failed to get pipeline status: {e}")
         return None
-                

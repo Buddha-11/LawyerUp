@@ -52,6 +52,7 @@ load_dotenv()
 # ============================================================================
 
 app = Flask(__name__)
+app.config['MAX_CONTENT_LENGTH'] = 11 * 1024 * 1024
 CORS(app)
 
 logger.info("Initializing Proactive Case Monitoring Agent...")
@@ -100,6 +101,7 @@ def health_check():
     """Health check endpoint for monitoring."""
     return jsonify({
         'status': 'healthy',
+        'revision': os.getenv('K_REVISION', 'local'),
         'service': 'proactive-case-monitoring-agent',
         'timestamp': datetime.utcnow().isoformat() + 'Z'
     }), 200
@@ -296,15 +298,17 @@ def search_articles():
         # ====================================================================
         # PARSE REQUEST PARAMETERS
         # ====================================================================
-        data = request.json or {}
+        data = request.get_json(silent=True) or {}
+        if not isinstance(data, dict):
+            return jsonify(success=False, error='Send a JSON object.'), 400
         days_back = data.get('days_back', 7)
         max_results = data.get('max_results', 20)
         
         # Validate parameters
-        if not isinstance(days_back, int) or days_back < 1:
+        if type(days_back) is not int or not 1 <= days_back <= 30:
             return jsonify({
                 'success': False,
-                'error': 'days_back must be a positive integer'
+                'error': 'days_back must be an integer between 1 and 30'
             }), 400
         
         if not isinstance(max_results, int) or max_results < 1 or max_results > 50:
@@ -423,7 +427,9 @@ def analyze_articles():
         # ====================================================================
         # PARSE REQUEST
         # ====================================================================
-        data = request.json or {}
+        data = request.get_json(silent=True) or {}
+        if not isinstance(data, dict):
+            return jsonify(success=False, error='Send a JSON object.'), 400
         articles = data.get('articles', [])
         
         is_valid, error_msg = validate_article_analysis_inputs(user_id, articles)
@@ -465,7 +471,8 @@ def analyze_articles():
             'success': True,
             'user_id': user_id,
             'articles_analyzed': result['articles_analyzed'],
-            'alerts_created': result['alerts_created']
+            'alerts_created': result['alerts_created'],
+            'failed_articles': result.get('failed_articles', 0)
         }
         
         if result['alerts']:
@@ -473,6 +480,8 @@ def analyze_articles():
         
         if result['alerts_created'] == 0 and result['articles_analyzed'] > 0:
             response['message'] = 'Articles analyzed but no significant impacts detected on your case'
+        if result.get('failed_articles'):
+            response['message'] = 'Some articles could not be analyzed. Please retry those articles.'
         
         return jsonify(response), 200
         

@@ -8,7 +8,7 @@ This module handles Gemini generative AI operations:
 - Actionable alert generation
 """
 
-import google.generativeai as genai
+from .model_client import GeminiModel
 import os
 import logging
 
@@ -35,10 +35,9 @@ def initialize_gemini_generative_model():
         if not api_key:
             raise ValueError("GEMINI_API_KEY environment variable is required")
         
-        genai.configure(api_key=api_key)
-        model = genai.GenerativeModel('gemini-2.0-flash')
+        model = GeminiModel(api_key, os.getenv('GEMINI_MODEL', 'gemini-3.5-flash-lite'))
         
-        logger.info("Gemini generative model initialized: gemini-2.0-flash")
+        logger.info("Gemini generative model initialized: %s", model.model)
         return model
         
     except Exception as e:
@@ -104,7 +103,7 @@ should monitor for future changes, new laws, or court rulings.
 
     except Exception as e:
         logger.error(f"Failed to extract legal concepts: {e}")
-        return []
+        raise RuntimeError("Legal concepts could not be extracted. Please retry shortly.") from e
 
 # ============================================================================
 # ARTICLE SUMMARIZATION
@@ -152,6 +151,8 @@ and which types of documents or obligations it may affect.
 
             response = gemini_model.generate_content(prompt)
             summary = (response.text or "").strip()
+            if not summary:
+                raise RuntimeError("The model returned an empty summary.")
 
             briefings.append({
                 "title": article.get("title", ""),
@@ -164,7 +165,7 @@ and which types of documents or obligations it may affect.
 
         except Exception as e:
             logger.error(f"Failed to summarize article '{article.get('title', '')}': {e}")
-            continue
+            raise RuntimeError("Article summarization is temporarily unavailable. Please retry.") from e
 
     logger.info(f"Successfully summarized {len(briefings)} out of {len(articles)} articles")
     return briefings
@@ -240,7 +241,7 @@ on the obligations, clauses, or positions found in these documents.
 
     except Exception as e:
         logger.error(f"Failed to generate impact analysis for '{briefing.get('title', '')}': {e}")
-        return None
+        raise RuntimeError("Impact analysis is temporarily unavailable. Please retry.") from e
 
 
 

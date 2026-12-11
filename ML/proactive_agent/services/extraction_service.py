@@ -12,7 +12,7 @@ Key Components:
 - Filtering to "public pillar" entities
 """
 
-from transformers import AutoTokenizer, AutoModelForTokenClassification, pipeline
+import re
 import PyPDF2
 import io
 import logging
@@ -32,39 +32,21 @@ PUBLIC_PILLAR_ENTITIES = [
 # ============================================================================
 
 def initialize_legal_ner_model():
+    """Extract explicit legal references, without an untrained token-classification head.
+
+    InLegalBERT is a pretraining model, not a fine-tuned NER model. Legal
+    concepts come from Gemini; these rules supplement them with cited Acts
+    and sections without sending party names to public web searches.
     """
-    Initialize the InLegalBERT Legal NER model.
-
-    Loads a transformer model tuned for Indian legal text understanding.
-    Works as a replacement for the OpenNyAI model.
-
-    Returns:
-        transformers.Pipeline: NER pipeline ready for inference
-    """
-    try:
-        # Use local baked-in path if available (Docker/Cloud Run),
-        # otherwise fall back to downloading from HuggingFace Hub.
-        local_path = os.getenv("INLEGAL_BERT_PATH", "")
-        if local_path and os.path.isdir(local_path):
-            model_name = local_path
-            logger.info(f"Loading Legal NER model from local path: {model_name}")
-        else:
-            model_name = "law-ai/InLegalBERT"
-            logger.info(f"Loading Legal NER model from HuggingFace Hub: {model_name}")
-
-        ner_pipeline = pipeline(
-            "ner",
-            model=model_name,
-            tokenizer=model_name,
-            grouped_entities=True
-        )
-
-        logger.info("✓ Legal NER model loaded successfully (InLegalBERT)")
-        return ner_pipeline
-
-    except Exception as e:
-        logger.error(f"Failed to load Legal NER model: {e}")
-        raise
+    patterns = [
+        r"\b(?:[A-Z][A-Za-z'-]*[ \t]+){1,8}Act(?:,?[ \t]+\d{4})?",
+        r"\b(?:Section|Article|Order|Rule)[ \t]+\d+[A-Za-z]?(?:\([a-z0-9]+\))*",
+        r"\b(?:Supreme Court|High Court|National Company Law Tribunal)\b",
+    ]
+    def legal_references(text):
+        return [{"word": match.group(0)} for pattern in patterns
+                for match in re.finditer(pattern, text)]
+    return legal_references
 
 
 # ============================================================================
@@ -161,7 +143,7 @@ def run_extraction_pipeline(pdf_file, gemini_model, ner_pipeline):
 
         # STEP 4: Combine and deduplicate
         logger.info("[STEP 4/4] Combining and deduplicating...")
-        all_terms = ner_entities + gemini_concepts
+        all_terms = gemini_concepts + ner_entities
 
         seen = set()
         final_terms = []

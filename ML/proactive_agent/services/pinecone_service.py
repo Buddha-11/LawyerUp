@@ -3,7 +3,6 @@ Pinecone Service Module (Updated for 1024-dim LLaMA Embeddings)
 """
 
 from pinecone import Pinecone, ServerlessSpec
-from sentence_transformers import SentenceTransformer
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from dotenv import load_dotenv
 import os
@@ -153,7 +152,7 @@ def query_pinecone(index, user_id, query_vector, top_k=3, score_threshold=0.7):
 
     except Exception as e:
         logger.error(f"Pinecone query failed for user {user_id}: {e}")
-        return []
+        raise RuntimeError("Case document retrieval is temporarily unavailable.") from e
 
 
 # ============================================================================

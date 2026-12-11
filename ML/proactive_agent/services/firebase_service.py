@@ -33,7 +33,8 @@ def initialize_firebase():
         credentials_path = os.getenv('FIREBASE_CREDENTIALS_PATH', 'serviceAccountKey.json')
         
         if not firebase_admin._apps:
-            cred = credentials.Certificate(credentials_path)
+            cred = (credentials.Certificate(credentials_path) if os.path.isfile(credentials_path)
+                    else credentials.ApplicationDefault())
             firebase_admin.initialize_app(cred)
             logger.info("Firebase Admin SDK initialized successfully")
         
@@ -52,45 +53,17 @@ def initialize_firebase():
 # ============================================================================
 
 def verify_token(request):
-    return "test_user_local"
-    # """
-    # Verify Firebase ID token from Authorization header.
-    
-    # Args:
-    #     request (flask.Request): Flask request with headers
-        
-    # Returns:
-    #     str: Authenticated user's unique ID (uid)
-        
-    # Raises:
-    #     ValueError: If token is missing, malformed, or invalid
-    # """
-    # auth_header = request.headers.get('Authorization')
-    
-    # if not auth_header:
-    #     raise ValueError("Missing Authorization header")
-    
-    # if not auth_header.startswith('Bearer '):
-    #     raise ValueError("Authorization header must be in format: Bearer <token>")
-    
-    # id_token = auth_header.split('Bearer ')[1].strip()
-    
-    # try:
-    #     decoded_token = auth.verify_id_token(id_token)
-    #     user_id = decoded_token['uid']
-        
-    #     logger.info(f"User authenticated: {user_id}")
-    #     return user_id
-        
-    # except auth.InvalidIdTokenError:
-    #     logger.error("Invalid ID token")
-    #     raise ValueError("Invalid authentication token")
-    # except auth.ExpiredIdTokenError:
-    #     logger.error("Expired ID token")
-    #     raise ValueError("Authentication token has expired")
-    # except Exception as e:
-    #     logger.error(f"Token verification failed: {e}")
-    #     raise ValueError(f"Authentication failed: {str(e)}")
+    """Authenticate every request; never substitute a shared test identity."""
+    header = request.headers.get('Authorization', '')
+    scheme, _, token = header.partition(' ')
+    if scheme.lower() != 'bearer' or not token.strip():
+        raise ValueError("Sign in to use Case Monitor.")
+    try:
+        decoded = auth.verify_id_token(token.strip())
+        return decoded['uid']
+    except Exception as error:
+        logger.warning("Token verification failed (%s)", type(error).__name__)
+        raise ValueError("Your session has expired or is invalid. Please sign in again.") from error
 
 
 # ============================================================================
