@@ -36,6 +36,7 @@ export default function UploadCaseFile() {
   const [selectedArticles, setSelectedArticles] = useState([]);
   const [analyzing, setAnalyzing] = useState(false);
   const [analysisResult, setAnalysisResult] = useState(null);
+  const [searchMessage, setSearchMessage] = useState("");
 
   const fileInputRef = useRef(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -102,6 +103,7 @@ export default function UploadCaseFile() {
     setSearchResults([]);
     setSelectedArticles([]);
     setAnalysisResult(null);
+    setSearchMessage("");
     setStep("upload");
     if (fileInputRef.current) fileInputRef.current.value = null;
   };
@@ -118,6 +120,10 @@ export default function UploadCaseFile() {
       setError("Please select a PDF to upload.");
       return;
     }
+    if (selectedFile.size > 10 * 1024 * 1024) {
+      setError("PDF file too large (maximum 10MB).");
+      return;
+    }
 
     const form = new FormData();
     form.append("file", selectedFile);
@@ -126,13 +132,16 @@ export default function UploadCaseFile() {
       setUploading(true);
       setProgress(0);
 
+      const AGENT_URL = import.meta.env.VITE_PROACTIVE_AGENT_URL || "https://proactive-agent-1030063559705.asia-south1.run.app";
+      const token = await firebaseAuth.currentUser?.getIdToken();
+      if (!token) throw new Error("Please sign in again.");
       const resp = await axios.post(
-        "https://proactive-agent-1030063559705.asia-south1.run.app/api/v1/upload-case-file",
+        `${AGENT_URL}/api/v1/upload-case-file`,
         form,
         {
           headers: {
             "Content-Type": "multipart/form-data",
-            Authorization: `Bearer ${idToken}`,
+            Authorization: `Bearer ${token}`,
           },
           onUploadProgress: (evt) => {
             if (evt.total) {
@@ -140,16 +149,17 @@ export default function UploadCaseFile() {
               setProgress(pct);
             }
           },
-          timeout: 180000,
+          timeout: 300000,
         }
       );
 
+      if (!resp.data?.success) throw new Error(resp.data?.error || "Case processing failed.");
       setUploadResult(resp.data || null);
       setStep("search");
     } catch (err) {
       console.error("Upload error:", err);
       if (err.response?.data?.error) setError(err.response.data.error);
-      else setError("Upload failed. Please try again.");
+      else setError(err.message || "Upload failed. Please try again.");
     } finally {
       setUploading(false);
     }
@@ -158,6 +168,8 @@ export default function UploadCaseFile() {
   const searchArticles = async () => {
     setError(null);
     setSearchResults([]);
+    setSelectedArticles([]);
+    setSearchMessage("");
 
     if (!idToken) {
       setError("You must be signed in to search articles.");
@@ -166,18 +178,22 @@ export default function UploadCaseFile() {
 
     try {
       setSearching(true);
+      const AGENT_URL = import.meta.env.VITE_PROACTIVE_AGENT_URL || "https://proactive-agent-1030063559705.asia-south1.run.app";
+      const token = await firebaseAuth.currentUser?.getIdToken();
+      if (!token) throw new Error("Please sign in again.");
       const resp = await axios.post(
-        "https://proactive-agent-1030063559705.asia-south1.run.app/api/v1/search-articles",
+        `${AGENT_URL}/api/v1/search-articles`,
         { days_back: Number(daysBack), max_results: Number(maxResults) },
-        { headers: { Authorization: `Bearer ${idToken}` }, timeout: 120000 }
+        { headers: { Authorization: `Bearer ${token}` }, timeout: 300000 }
       );
 
+      if (!resp.data?.success) throw new Error(resp.data?.error || "Search failed.");
       setSearchResults(resp.data.articles || []);
-      setStep("analyze");
+      setSearchMessage(resp.data.message || "");
     } catch (err) {
       console.error("Search error:", err);
       if (err.response?.data?.error) setError(err.response.data.error);
-      else setError("Search failed. Please try again.");
+      else setError(err.message || "Search failed. Please try again.");
     } finally {
       setSearching(false);
     }
@@ -211,17 +227,21 @@ export default function UploadCaseFile() {
 
     try {
       setAnalyzing(true);
+      const AGENT_URL = import.meta.env.VITE_PROACTIVE_AGENT_URL || "https://proactive-agent-1030063559705.asia-south1.run.app";
+      const token = await firebaseAuth.currentUser?.getIdToken();
+      if (!token) throw new Error("Please sign in again.");
       const resp = await axios.post(
-        "https://proactive-agent-1030063559705.asia-south1.run.app/api/v1/analyze-articles",
+        `${AGENT_URL}/api/v1/analyze-articles`,
         { articles: articlesPayload },
-        { headers: { Authorization: `Bearer ${idToken}` }, timeout: 300000 }
+        { headers: { Authorization: `Bearer ${token}` }, timeout: 300000 }
       );
 
+      if (!resp.data?.success) throw new Error(resp.data?.error || "Analysis failed.");
       setAnalysisResult(resp.data || null);
     } catch (err) {
       console.error("Analyze error:", err);
       if (err.response?.data?.error) setError(err.response.data.error);
-      else setError("Analysis failed. Please try again.");
+      else setError(err.message || "Analysis failed. Please try again.");
     } finally {
       setAnalyzing(false);
     }
@@ -461,6 +481,7 @@ export default function UploadCaseFile() {
                     <input
                       type="number"
                       min={1}
+                      max={30}
                       value={daysBack}
                       onChange={(e) => setDaysBack(Number(e.target.value))}
                       className="w-full bg-gray-50 text-gray-800 text-sm p-2.5 rounded-lg border border-gray-200 focus:outline-none focus:ring-2 focus:ring-teal-500 focus:border-transparent"
@@ -510,6 +531,7 @@ export default function UploadCaseFile() {
                 )}
 
                 {/* Search Results */}
+                {searchMessage && <p role="status" className="mb-3 text-sm text-gray-600">{searchMessage}</p>}
                 {searchResults.length > 0 && (
                   <div className="mt-4">
                     <div className="flex items-center justify-between mb-3">
@@ -562,6 +584,12 @@ export default function UploadCaseFile() {
                         </label>
                       ))}
                     </div>
+                    <button
+                      onClick={() => setStep("analyze")}
+                      className="mt-4 px-5 py-2.5 bg-teal-600 text-white text-sm font-medium rounded-lg"
+                    >
+                      Continue to Analysis {selectedArticles.length > 0 ? `(${selectedArticles.length} selected)` : "(first 10 articles)"}
+                    </button>
                   </div>
                 )}
               </div>
@@ -672,7 +700,12 @@ export default function UploadCaseFile() {
                                   />
                                 </span>
                                 <span className="flex-1 text-gray-700">
-                                  {al.title}
+                                  <strong className="block">{al.title}</strong>
+                                  {al.summary && <span className="block mt-2">{al.summary}</span>}
+                                  {al.impact_analysis && <span className="block mt-2 whitespace-pre-line">{al.impact_analysis}</span>}
+                                  {al.article_link && /^https?:\/\//i.test(al.article_link) && (
+                                    <a href={al.article_link} target="_blank" rel="noreferrer" className="block mt-2 text-teal-700 underline">Read source</a>
+                                  )}
                                 </span>
                                 {al.priority && (
                                   <span className="text-xs text-gray-400 bg-gray-100 px-2 py-0.5 rounded-full">
