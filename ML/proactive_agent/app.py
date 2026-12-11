@@ -13,6 +13,8 @@ from flask_cors import CORS
 from dotenv import load_dotenv
 import os
 import logging
+import threading
+from services import upload_jobs
 from datetime import datetime
 
 # Import service modules
@@ -74,7 +76,7 @@ try:
     logger.info("✓ Gemini generative model initialized")
     
     # Gemini (Embeddings)
-    embedding_model =  initialize_llama_embeddings()
+    embedding_model = None
     logger.info("✓ Gemini embeddings initialized")
     
     # Pinecone
@@ -90,6 +92,18 @@ try:
 except Exception as e:
     logger.error(f"Failed to initialize services: {e}")
     raise
+
+
+embedding_lock = threading.Lock()
+
+
+def ensure_embeddings():
+    global embedding_model
+    if embedding_model is None:
+        with embedding_lock:
+            if embedding_model is None:
+                embedding_model = initialize_llama_embeddings()
+    return embedding_model
 
 
 # ============================================================================
@@ -195,43 +209,13 @@ def upload_case_file():
                 'error': error_msg
             }), 400
         
-        # ====================================================================
-        # PROCESS CASE FILE
-        # ====================================================================
-        result = process_case_file_upload(
-            db=db,
-            pinecone_index=pinecone_index,
-            gemini_model=gemini_model,
-            embedding_model=embedding_model,
-            ner_pipeline=ner_pipeline,
-            user_id=user_id,
-            pdf_file=file
-        )
-        
-        # ====================================================================
-        # HANDLE RESULTS
-        # ====================================================================
-        if not result['success']:
-            error = result.get('error', 'Unknown error occurred')
-            logger.error(f"Case file processing failed for {user_id}: {error}")
-            return jsonify({
-                'success': False,
-                'error': error
-            }), 500
-        
-        logger.info(f"Case file processed successfully for {user_id}")
-        
-        response = {
-            'success': True,
-            'user_id': user_id,
-            'doc_name': result['doc_name'],
-            'extracted_terms_count': result['extracted_terms_count'],
-            'chunks_indexed': result['chunks_indexed'],
-            'extracted_terms': result['extracted_terms']
-        }
-        
-        return jsonify(response), 200
-        
+        try:
+            queued = upload_jobs.submit(db, user_id, file)
+        except upload_jobs.UploadBusy as error:
+            return jsonify(error="A document is already processing. Resume it before starting another.",
+                           **upload_jobs.public_job(error.job)), 409
+        return jsonify(queued), 202
+
     except Exception as e:
         logger.error(f"Unexpected error in upload_case_file: {e}", exc_info=True)
         return jsonify({
@@ -448,7 +432,7 @@ def analyze_articles():
         result = run_article_analysis_pipeline(
             db=db,
             gemini_model=gemini_model,
-            embedding_model=embedding_model,
+            embedding_model=ensure_embeddings(),
             pinecone_index=pinecone_index,
             user_id=user_id,
             articles=articles
@@ -491,6 +475,69 @@ def analyze_articles():
             'success': False,
             'error': 'Internal server error. Please try again later.'
         }), 500
+
+
+@app.route('/api/v1/upload-jobs/active', methods=['GET'])
+def current_upload():
+    try:
+        user_id = verify_token(request)
+    except ValueError as error:
+        return jsonify(error=str(error)), 401
+    job = upload_jobs.active_job(db, user_id)
+    return jsonify(job=upload_jobs.public_job(job) if job else None)
+
+
+@app.route('/api/v1/upload-jobs/<job_id>', methods=['GET'])
+def upload_status(job_id):
+    try:
+        user_id = verify_token(request)
+    except ValueError as error:
+        return jsonify(error=str(error)), 401
+    try:
+        job = upload_jobs.get_job(db, user_id, job_id)
+    except ValueError as error:
+        return jsonify(error=str(error)), 400
+    if not job:
+        return jsonify(error="Upload not found."), 404
+    return jsonify(upload_jobs.public_job(job))
+
+
+@app.route('/api/v1/upload-jobs/<job_id>/cancel', methods=['POST'])
+def cancel_upload(job_id):
+    try:
+        user_id = verify_token(request)
+    except ValueError as error:
+        return jsonify(error=str(error)), 401
+    try:
+        job = upload_jobs.get_job(db, user_id, job_id)
+    except ValueError as error:
+        return jsonify(error=str(error)), 400
+    if not job:
+        return jsonify(error="Upload not found."), 404
+    upload_jobs.finish(db, job_id, cancelled=True)
+    if upload_jobs.get_job(db, user_id, job_id)["status"] == "cancelled":
+        upload_jobs.discard_vectors(pinecone_index, job_id)
+    upload_jobs.cleanup(job)
+    return jsonify(upload_jobs.public_job(upload_jobs.get_job(db, user_id, job_id)))
+
+
+@app.route('/internal/upload-tasks/<job_id>/<stage>', methods=['POST'])
+def process_upload_task(job_id, stage):
+    if not upload_jobs.verify_worker(request):
+        return jsonify(error="Unauthorized worker request."), 401
+    if stage != 'prepare' and not stage.isdigit():
+        return jsonify(error="Invalid processing stage."), 400
+    try:
+        upload_jobs.process(db, job_id, stage, gemini_model, ner_pipeline,
+                            pinecone_index, ensure_embeddings)
+    except Exception:
+        logger.exception("Upload batch failed for job %s stage %s", job_id, stage)
+        if int(request.headers.get('X-CloudTasks-TaskRetryCount', '0')) >= 4:
+            upload_jobs.fail(db, job_id, "Document processing failed after retries. Please try again.")
+            upload_jobs.discard_incomplete(db, pinecone_index, job_id)
+            return '', 204
+        return jsonify(error="Batch will be retried."), 503
+    return '', 204
 
 
 # ============================================================================

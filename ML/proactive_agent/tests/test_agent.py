@@ -113,8 +113,9 @@ class PipelineTests(unittest.TestCase):
         update.assert_not_called()
 
     def run_analysis(self):
-        return pipeline.run_article_analysis_pipeline(Mock(), Mock(), "e5", Mock(), "alice",
-                                                     [{"title": "Test", "link": "https://example.com"}])
+        with patch.object(pipeline, "get_profile_from_firestore", return_value={"monitored_doc_name": "synthetic.pdf"}):
+            return pipeline.run_article_analysis_pipeline(Mock(), Mock(), "e5", Mock(), "alice",
+                                                         [{"title": "Test", "link": "https://example.com"}])
 
     def test_no_summaries_is_failure(self):
         with patch.object(pipeline, "summarize_articles", return_value=[]):
@@ -170,6 +171,25 @@ class APITests(unittest.TestCase):
                 self.assertEqual(response.status_code, 401)
                 self.assertEqual(response.headers["Access-Control-Allow-Origin"],
                                  "https://lawyerup-frontend.web.app")
+
+    def test_job_routes_require_authentication(self):
+        key = "a" * 32
+        self.assertEqual(self.client.get("/api/v1/upload-jobs/active").status_code, 401)
+        self.assertEqual(self.client.get("/api/v1/upload-jobs/" + key).status_code, 401)
+        self.assertEqual(self.client.post("/api/v1/upload-jobs/" + key + "/cancel").status_code, 401)
+        self.assertEqual(self.client.post("/internal/upload-tasks/" + key + "/0").status_code, 401)
+
+    def test_upload_returns_job_immediately(self):
+        import io
+        queued = {"success": True, "job_id": "a" * 32, "status": "queued", "progress": 2}
+        with patch.object(self.module, "verify_token", return_value="alice"), \
+             patch.object(self.module.upload_jobs, "submit", return_value=queued), \
+             patch.object(self.module, "process_case_file_upload") as synchronous_pipeline:
+            response = self.client.post("/api/v1/upload-case-file",
+                data={"file": (io.BytesIO(b"synthetic PDF fixture"), "test.pdf")})
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.json["job_id"], queued["job_id"])
+        synchronous_pipeline.assert_not_called()
 
     def test_search_passes_verified_identity_and_validates_date_range(self):
         with patch.object(self.module, "verify_token", return_value="alice"), \

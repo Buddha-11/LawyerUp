@@ -120,13 +120,16 @@ def upsert_document_chunks(index, user_id, doc_name, chunks, embeddings):
 # VECTOR SEARCH OPERATIONS
 # ============================================================================
 
-def query_pinecone(index, user_id, query_vector, top_k=3, score_threshold=0.7):
+def query_pinecone(index, user_id, query_vector, top_k=3, score_threshold=0.7, upload_id=None):
     """Query Pinecone to find relevant documents for a given vector."""
     try:
         logger.info(f"Querying Pinecone for user: {user_id}, top_k: {top_k}")
+        vector_filter = {"user_id": user_id}
+        if upload_id:
+            vector_filter["upload_id"] = upload_id
         results = index.query(
             vector=query_vector,
-            filter={"user_id": user_id},
+            filter=vector_filter,
             top_k=top_k,
             include_metadata=True
         )

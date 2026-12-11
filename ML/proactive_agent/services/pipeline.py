@@ -318,6 +318,10 @@ def run_article_analysis_pipeline(db, gemini_model, embedding_model,
         # ====================================================================
         logger.info("[STEP 1/5] Summarizing articles...")
         
+        current_profile = get_profile_from_firestore(db, user_id)
+        if not current_profile.get('monitored_doc_name'):
+            result['error'] = 'No completed case upload found. Please wait for document processing.'
+            return result
         briefings = summarize_articles(gemini_model, articles)
         
         # articles_analyzed reflects how many articles Gemini successfully
@@ -365,7 +369,8 @@ def run_article_analysis_pipeline(db, gemini_model, embedding_model,
                     user_id=user_id,
                     query_vector=query_vector,
                     top_k=3,
-                    score_threshold=0.4
+                    score_threshold=0.4,
+                    upload_id=current_profile.get('monitored_upload_id')
                 )
                 
                 if not pinecone_matches:

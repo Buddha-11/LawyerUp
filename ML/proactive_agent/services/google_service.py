@@ -13,7 +13,6 @@ Why E5-Large-v2:
 """
 
 from duckduckgo_search import DDGS
-from sentence_transformers import SentenceTransformer
 from dotenv import load_dotenv
 import os
 import logging
@@ -45,6 +44,7 @@ def initialize_llama_embeddings():
         str: Model identifier
     """
     global local_model
+    from sentence_transformers import SentenceTransformer
     
     try:
         # Use local baked-in path if available (Docker/Cloud Run),

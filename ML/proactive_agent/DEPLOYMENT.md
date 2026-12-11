@@ -1,54 +1,80 @@
-Case Monitor runs as Cloud Run service `proactive-agent`, project `tutorial-5151c`,
-region `asia-south1`. Firebase Hosting deploys its React frontend separately.
+Case Monitor runs on Cloud Run service `proactive-agent`, project `tutorial-5151c`,
+region `asia-south1`. Firebase Hosting deploys the React frontend separately.
 
-The service requires `GEMINI_API_KEY` and `PINECONE_API_KEY`. Optional runtime
-settings are `GEMINI_MODEL` (default `gemini-3.5-flash-lite`), `PINECONE_INDEX_NAME`,
-and `FIREBASE_CREDENTIALS_PATH`. Firebase uses a mounted credential file when one
-exists, otherwise the Cloud Run service identity through Application Default Credentials.
-Never upload `.env` or service-account JSON files as build source.
+PDF uploads return HTTP 202 with a durable job ID. Original PDFs and extracted
+chunks are staged in the private bucket `tutorial-5151c-case-uploads`. Firestore
+`case_upload_jobs` records hold processing status and checkpoints. Cloud Tasks
+queue `case-upload-processing` delivers one eight-chunk batch at a time to Cloud
+Run. This avoids the browser/request timeout even for large documents.
 
-The Dockerfile copies only E5 model weights from the previous production image,
-pinned by digest, preserving the 1024-dimensional embedding model used by existing
-vectors. The build service account must retain read access to that Artifact Registry
-repository. Application code and credentials are not inherited from that image.
-InLegalBERT was a pretraining checkpoint with an untrained NER head in this app;
-concept extraction now uses Gemini, supplemented by explicit Act/section references.
+API routes, all protected by verified Firebase ID tokens:
 
-Build and deploy a candidate without moving production traffic:
+- `POST /api/v1/upload-case-file`: queue a PDF; identical active submissions reuse
+  the job, while a different concurrent PDF is rejected with the current job ID.
+- `GET /api/v1/upload-jobs/active`: recover the current user's active job or last
+  completed upload on refresh.
+- `GET /api/v1/upload-jobs/{job_id}`: retrieve only the authenticated user's status.
+- `POST /api/v1/upload-jobs/{job_id}/cancel`: cancel processing and clean staging
+  data and that incomplete upload's vectors, preserving completed cases.
+
+The internal `POST /internal/upload-tasks/{job_id}/{stage}` route accepts only a
+Google-signed OIDC token for the configured worker identity and audience. Firebase
+user tokens cannot invoke it. The queue runs one task at once, retries failures
+up to five attempts, and uses deterministic task names and vector IDs. Each batch
+checkpoints before scheduling the next; retries do not duplicate vector writes.
+Completed case metadata is committed only after all chunks have been indexed.
+Retrieval filters by the committed upload ID, excluding cancelled/partial uploads.
+
+Runtime credentials: `GEMINI_API_KEY`, `PINECONE_API_KEY`, plus the existing
+mounted Firebase credential or Application Default Credentials. Optional model
+configuration: `GEMINI_MODEL=gemini-3.5-flash-lite`, `PINECONE_INDEX_NAME`.
+
+Background processing configuration:
 
 ```text
-gcloud run deploy proactive-agent --source ML/proactive_agent --project tutorial-5151c --region asia-south1 --update-env-vars GEMINI_MODEL=gemini-3.5-flash-lite --startup-probe httpGet.path=/health,httpGet.port=8080,timeoutSeconds=5,periodSeconds=10,failureThreshold=24 --no-traffic --tag agent-fix
+UPLOAD_BUCKET=tutorial-5151c-case-uploads
+UPLOAD_QUEUE=projects/tutorial-5151c/locations/asia-south1/queues/case-upload-processing
+UPLOAD_WORKER_URL=https://upload-worker---proactive-agent-gxbuun7fqa-el.a.run.app
+UPLOAD_TASK_AUDIENCE=https://proactive-agent-1030063559705.asia-south1.run.app
+UPLOAD_TASK_SERVICE_ACCOUNT=1030063559705-compute@developer.gserviceaccount.com
 ```
 
-Retain the existing CPU, memory, secrets and maximum-instance settings. The HTTP
-startup probe waits for model initialization instead of accepting a bound socket as
-proof the application is ready. Gunicorn's timeout is 300 seconds. No minimum
-instance count is required.
+Keep the `upload-worker` revision tag available: queued task URLs use it. Update
+the tag to each tested release before promoting that release to production.
+The Cloud Run identity has queue-scoped Cloud Tasks Enqueuer, bucket-scoped
+Storage Object User, and permission to act as itself for task OIDC tokens. The
+Cloud Tasks service agent uses its standard service-agent role.
 
-Test the tagged URL with a disposable Firebase guest account and a synthetic PDF:
+The staging bucket enforces public-access prevention and uniform bucket access.
+Staging files are deleted on completion/cancellation/failure. Its two-day lifecycle
+policy removes abandoned objects. No PDF contents or credentials are put into
+task payloads or frontend bundles.
 
-1. `/health` returns the candidate revision.
-2. Each API endpoint rejects missing or invalid bearer tokens with HTTP 401.
-3. Authenticated PDF upload returns the guest UID, at least three search concepts,
-   and a positive indexed-chunk count.
-4. Article search returns results or a clear no-results message.
-5. Analysis returns summaries and relevant alerts, or an explicit provider error.
-6. A different account cannot search the first account's case.
-7. Remove only the disposable account's profile, vectors, alerts and auth account.
+Deploy using Cloud Build and Artifact Registry, retaining the existing runtime
+configuration, CPU/memory and instance limits:
 
-Promote the tested revision with `gcloud run services update-traffic`, then remove
-the candidate tag. The previous revision remains available for rollback.
+```text
+gcloud run deploy proactive-agent --source ML/proactive_agent --project tutorial-5151c --region asia-south1 --no-traffic --tag upload-worker
+```
 
-Run regression tests with Flask, Flask-Cors, python-dotenv, requests, PyPDF2 and
-firebase-admin installed (ML/vector operations are mocked):
+Test the tagged URL before `gcloud run services update-traffic` promotes its revision.
+The Dockerfile preserves existing 1024-dimensional E5 weights by copying only
+model files from the pinned prior image. ML loading is lazy; status/upload
+requests do not initialize the embedding model. The HTTP `/health` startup probe
+checks application readiness. No minimum instance count is needed.
+
+Tests require Flask, Flask-Cors, python-dotenv, requests, PyPDF2, firebase-admin,
+and its Google Cloud Storage dependency; ML/vector operations are mocked:
 
 ```text
 python -m unittest discover -s ML/proactive_agent/tests -v
 ```
 
-Every API request now verifies its Firebase ID token. Previous uploads stored under
-the shared `test_user_local` identity cannot safely be assigned to individual users.
-They are left untouched; users should upload their case again while signed in.
+Before production promotion, verify: upload returns a job ID promptly; duplicate
+submissions reuse it; refresh recovers status; a multi-batch PDF reaches 100%;
+a different user cannot access it; cancellation prevents case metadata commitment;
+temporary test documents, profiles, jobs and vectors are removed.
 
-This feature runs Upload → Search → Analyze when the user requests each step.
-It does not currently include a scheduled background monitoring job.
+The old shared `test_user_local` records remain untouched and cannot safely be
+assigned to individual users. Users should upload their case while signed in.
+This feature's Search and Analyze steps are interactive, not scheduled monitoring.
