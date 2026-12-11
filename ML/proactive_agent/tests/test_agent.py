@@ -98,6 +98,20 @@ class ModelTests(unittest.TestCase):
 
 
 class PipelineTests(unittest.TestCase):
+    def test_failed_indexing_does_not_replace_existing_case_metadata(self):
+        pdf = Mock(filename="synthetic.pdf")
+        extraction = {"full_text": "synthetic case", "extracted_search_terms": ["a", "b", "c"]}
+        with patch.object(pipeline, "get_profile_from_firestore", return_value={"doc_upload_count": 1}), \
+             patch.object(pipeline, "run_extraction_pipeline", return_value=extraction), \
+             patch.object(pipeline, "validate_extraction_results", return_value=(True, None)), \
+             patch.object(pipeline, "chunk_document", return_value=["chunk"]), \
+             patch.object(pipeline, "batch_get_embeddings", return_value=[[0.1]]), \
+             patch.object(pipeline, "upsert_document_chunks", side_effect=RuntimeError("offline")), \
+             patch.object(pipeline, "update_profile_metadata") as update:
+            result = pipeline.process_case_file_upload(Mock(), Mock(), Mock(), "e5", Mock(), "alice", pdf)
+        self.assertFalse(result["success"])
+        update.assert_not_called()
+
     def run_analysis(self):
         return pipeline.run_article_analysis_pipeline(Mock(), Mock(), "e5", Mock(), "alice",
                                                      [{"title": "Test", "link": "https://example.com"}])
